@@ -11,7 +11,7 @@ A plain text editor for 9front that says on the screen how to use it.
 
  ------------------------------------------------------------
  Ctrl +  O Open   S Save   N New   F Find   Z Undo   Q Quit
-         C Copy   X Cut    V Paste ...
+         C Copy   X Cut    V Paste  R Replace  G Numbers ...
 ```
 
 Everything works from the keyboard. The mouse is optional. There are no modes
@@ -53,7 +53,9 @@ showing a list changes them to the ones that work there.
 | Ctrl+S, Ctrl+Shift+S | save, save as |
 | Ctrl+N, Ctrl+Q | new page, quit |
 | Ctrl+F | find: Enter for the next one, Up for the one before |
+| Ctrl+R | replace: asks what, and with what, then shows each one: Y, N, or A for all the rest |
 | Ctrl+L | go to a line |
+| Ctrl+G | show or hide line numbers |
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+A | copy, cut, paste, select all |
 | Arrows, Home, End, Page Up, Page Down | move |
@@ -67,6 +69,13 @@ start with a dot are shown once you type a dot.
 
 With the mouse: click to move, drag to select, double-click for a word, turn
 the wheel to scroll, and click a key at the bottom to use it.
+
+Replace starts at the cursor and goes all the way round the file. Unlike find,
+it changes only text whose capitals match. One undo takes back everything A
+replaced; those answered with Y are undone one at a time.
+
+Line numbers are only on the screen, never in the file or in what you copy. A
+long line that wraps has one number.
 
 ## How it looks after your text
 
@@ -84,7 +93,8 @@ the wheel to scroll, and click a key at the bottom to use it.
 ## Settings
 
 `tabstop` sets how wide a tab looks, in digits; it is 4 if not set. `font`
-chooses the font, as for other 9front programs.
+chooses the font, as for other 9front programs. Whether line numbers are shown is
+remembered in `$home/lib/edit`.
 
 ## Opening files by double-click in 9/UX
 
@@ -103,9 +113,9 @@ It replaces the rules that were there.
 
 ## Limits
 
-- No replace, tabs or colors.
+- No tabs or colors.
 - Files over 64 MB are refused.
-- Find ignores capitals and can't look for a line break.
+- Find and replace can't look for a line break. Find ignores capitals.
 - Pictures and other files that aren't text give a message.
 
 ## Author and license

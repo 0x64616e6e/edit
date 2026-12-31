@@ -30,6 +30,9 @@ catch most mistakes:
 5. Close the window with unsaved text, open the file again: it offers it back.
 6. Open a program such as `/bin/cat`: refused, and what was open is still there.
 7. Hold Shift with the arrows across a long, wrapped line.
+8. Replace from the middle of a file, answering N, Y, then A. Undo it all and
+   save: `cmp` with a copy is silent.
+9. Turn line numbers on in a file of 9 lines, then add a tenth: nothing jumps.
 
 ## How it works
 
@@ -43,6 +46,10 @@ catch most mistakes:
 - `iop != saved` means there are unsaved changes.
 - `mode` says who gets the keys: the text, a list of files, a line being typed,
   or a question. Each mode has its own row in `hints`, in the same order.
+- `nextfrom` finds what replace should show next. `wrapped` means it has gone
+  round to the start, and it then stops at `rstart`.
+- Line numbers take `gut` pixels to the left of `body`. `layout` sets it, and
+  calls `show` when the rows change.
 - `pend` is what to do once a question or a save is finished, such as quit.
 - `redraw` draws everything into `back`, then copies it to the window.
 

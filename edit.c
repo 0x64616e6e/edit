@@ -24,7 +24,7 @@ typedef struct Hint Hint;
 
 struct Key { Rune r; int shift, ctl; };
 /* one change: at q, del was replaced by ins */
-struct Op { int q; Rune *del; int nd; Rune *ins; int ni; };
+struct Op { int q; Rune *del; int nd; Rune *ins; int ni; int many; };
 struct Ent { char *name; int dir; };
 struct Hint { char *key; char *what; Rune r; int shift; Rectangle hit; };
 
@@ -32,6 +32,7 @@ enum {
 	Pad = 6,
 	Maxfile = 64<<20,
 	Medit = 0, Mopen, Msave, Mfind, Mgoto, Mask,	/* mode */
+	Mfrom, Mwith, Mreplace,
 	Anone = 0, Aquit, Anew, Aload,			/* what to do next */
 	Qdirty = 0, Qreplace, Qchanged, Qrecover,	/* questions */
 	Stack = 32*1024,
@@ -42,7 +43,8 @@ Hint edithints[] = {
 	{"O", "Open", CTL('O')}, {"S", "Save", CTL('S')}, {"N", "New", CTL('N')},
 	{"F", "Find", CTL('F')}, {"Z", "Undo", CTL('Z')}, {"Q", "Quit", CTL('Q')},
 	{"C", "Copy", CTL('C')}, {"X", "Cut", CTL('X')}, {"V", "Paste", CTL('V')},
-	{"A", "Select all", CTL('A')}, {"Y", "Redo", CTL('Y')}, {"L", "Go to line", CTL('L')},
+	{"A", "All", CTL('A')}, {"Y", "Redo", CTL('Y')}, {"R", "Replace", CTL('R')},
+	{"L", "Go to line", CTL('L')}, {"G", "Numbers", CTL('G')},
 	{"Shift+S", "Save as", CTL('S'), 1},
 	{nil}
 };
@@ -59,7 +61,15 @@ Hint findhints[] = {
 };
 Hint gotohints[] = { {"Enter", "Go", '\n'}, {"Esc", "Cancel", Kesc}, {nil} };
 Hint askhints[] = { {"Y", "Yes", 'y'}, {"N", "No", 'n'}, {"Esc", "Cancel", Kesc}, {nil} };
-Hint *hints[] = { edithints, openhints, savehints, findhints, gotohints, askhints };
+Hint fromhints[] = { {"Enter", "Next: what to put instead", '\n'}, {"Esc", "Cancel", Kesc}, {nil} };
+Hint withhints[] = { {"Enter", "Start", '\n'}, {"Esc", "Cancel", Kesc}, {nil} };
+Hint replhints[] = {
+	{"Y", "Yes", 'y'}, {"N", "No, skip it", 'n'}, {"A", "All the rest", 'a'}, {"Esc", "Stop", Kesc}, {nil}
+};
+Hint *hints[] = {
+	edithints, openhints, savehints, findhints, gotohints, askhints,
+	fromhints, withhints, replhints
+};
 
 Rune *t;		/* the text */
 int nt, at;
@@ -85,6 +95,15 @@ Rune in[512];
 int nin;
 int findfrom;
 int fresh;		/* typing replaces what's in in */
+
+/* replace: from the cursor to the end, then from the start to where it began */
+Rune from[512], with[512];
+int nfrom, nwith;
+int rstart, wrapped, ndone;
+
+int numbers;		/* show line numbers */
+int gut;		/* the room they take */
+char numfile[1024];	/* exists if they're on */
 
 Ent *ents;
 int nents;
@@ -396,6 +415,7 @@ change(int q0, int q1, Rune *r, int n)
 			ops = erealloc(ops, (nops+64)*sizeof(Op));
 		o = &ops[nops++];
 		o->q = q0;
+		o->many = 0;
 		o->nd = nd;
 		o->del = emalloc((nd+1)*sizeof(Rune));
 		memmove(o->del, t+q0, nd*sizeof(Rune));
@@ -423,7 +443,9 @@ undo(void)
 	splice(o->q, o->ni, o->del, o->nd);
 	a = o->q;
 	p = o->q+o->nd;
-	if(o->nd <= 1)
+	if(o->many)
+		p = a;
+	else if(o->nd <= 1)
 		a = p;
 }
 
@@ -1034,6 +1056,130 @@ match(int q)
 	return 1;
 }
 
+/*
+ * replace. Capitals must match here: with All, nobody sees each one.
+ */
+int
+nextfrom(int q)
+{
+	for(;;){
+		for(; q+nfrom <= nt && (!wrapped || q+nfrom <= rstart); q++)
+			if(memcmp(t+q, from, nfrom*sizeof(Rune)) == 0)
+				return q;
+		if(wrapped)
+			return -1;
+		wrapped = 1;
+		q = 0;
+	}
+}
+
+void
+replnext(int q)
+{
+	q = nextfrom(q);
+	if(q < 0){
+		mode = Medit;
+		a = p;
+		if(ndone == 0)
+			say("Nothing replaced.");
+		else
+			say("Replaced %d.", ndone);
+		return;
+	}
+	mode = Mreplace;
+	a = q;
+	p = q+nfrom;
+	show(1);
+}
+
+void
+replone(void)
+{
+	int q;
+
+	q = a;
+	joinable = 0;
+	change(q, q+nfrom, with, nwith);
+	joinable = 0;
+	if(wrapped)
+		rstart += nwith-nfrom;
+	ndone++;
+	replnext(q+nwith);
+}
+
+/* the rest at once, as one change, so that one undo takes it back */
+void
+replall(void)
+{
+	Rune *b;
+	int *at, n, max, i, q, lo, hi, m, w, k;
+
+	n = 0;
+	max = 256;
+	at = emalloc(max*sizeof(int));
+	for(q = a; (q = nextfrom(q)) >= 0; q += nfrom){
+		if(n == max){
+			max *= 2;
+			at = erealloc(at, max*sizeof(int));
+		}
+		at[n++] = q;
+	}
+	/* those found after going round to the start come first in the text */
+	for(w = 1; w < n && at[w] > at[w-1]; w++)
+		;
+	lo = w < n ? at[w] : at[0];
+	hi = at[w-1]+nfrom;
+	b = emalloc((hi-lo + (vlong)n*nwith + 1)*sizeof(Rune));
+	m = 0;
+	q = lo;
+	for(i = 0; i < n; i++){
+		k = at[(w+i)%n];
+		memmove(b+m, t+q, (k-q)*sizeof(Rune));
+		m += k-q;
+		memmove(b+m, with, nwith*sizeof(Rune));
+		m += nwith;
+		q = k+nfrom;
+	}
+	joinable = 0;
+	change(lo, hi, b, m);
+	joinable = 0;
+	ops[nops-1].many = 1;
+	free(b);
+	free(at);
+	ndone += n;
+	mode = Medit;
+	show(1);
+	if(ndone == n)
+		say("Replaced %d. Ctrl+Z takes them all back.", n);
+	else
+		say("Replaced %d, the last %d at once.", ndone, n);
+}
+
+void
+replkey(Key *k)
+{
+	switch(k->r){
+	case Kesc:
+		mode = Medit;
+		if(ndone > 0)
+			say("Replaced %d.", ndone);
+		break;
+	case 'y':
+	case 'Y':
+	case '\n':
+		replone();
+		break;
+	case 'n':
+	case 'N':
+		replnext(a+nfrom);
+		break;
+	case 'a':
+	case 'A':
+		replall();
+		break;
+	}
+}
+
 /* look from q, forwards or back, all the way round */
 void
 find(int q, int d)
@@ -1061,7 +1207,7 @@ find(int q, int d)
 void
 linekey(Key *k)
 {
-	int n, s;
+	int n, s, q;
 
 	switch(k->r){
 	case Kesc:
@@ -1077,6 +1223,33 @@ linekey(Key *k)
 		break;
 	case '\n':
 	case Kdown:
+		if(mode == Mfrom || mode == Mwith){
+			if(k->r != '\n')
+				return;
+			if(mode == Mfrom){
+				if(nin == 0)
+					return;
+				memmove(from, in, nin*sizeof(Rune));
+				nfrom = nin;
+				nin = 0;
+				msg[0] = 0;
+				mode = Mwith;
+				return;
+			}
+			memmove(with, in, nin*sizeof(Rune));
+			nwith = nin;
+			rstart = p < a ? p : a;
+			wrapped = ndone = 0;
+			q = nextfrom(rstart);
+			if(q < 0){
+				mode = Medit;
+				say("Not found. Capitals must match.");
+				return;
+			}
+			wrapped = q < rstart;
+			replnext(q);
+			return;
+		}
 		if(mode == Mfind){
 			find(p > a ? a+1 : p, 1);
 			return;
@@ -1170,6 +1343,20 @@ askkey(Key *k)
 	}
 }
 
+void
+setnumbers(int on)
+{
+	int fd;
+
+	numbers = on;
+	if(numfile[0] == 0)
+		return;
+	if(!on)
+		remove(numfile);
+	else if((fd = create(numfile, OWRITE, 0600)) >= 0)
+		close(fd);
+}
+
 /*
  * editing
  */
@@ -1238,7 +1425,11 @@ editkey(Key *k)
 	case CTL('Q'):
 		want(Aquit);
 		return;
+	case CTL('G'):
+		setnumbers(!numbers);
+		return;
 	case CTL('F'):
+	case CTL('R'):
 		nin = 0;
 		if(hi > lo && hi-lo < 100){
 			for(s = lo; s < hi && t[s] != '\n'; s++)
@@ -1246,7 +1437,7 @@ editkey(Key *k)
 		}
 		findfrom = lo;
 		fresh = 1;
-		mode = Mfind;
+		mode = k->r == CTL('F') ? Mfind : Mfrom;
 		return;
 	case CTL('L'):
 		nin = 0;
@@ -1378,7 +1569,12 @@ key(Key *k)
 		break;
 	case Mfind:
 	case Mgoto:
+	case Mfrom:
+	case Mwith:
 		linekey(k);
+		break;
+	case Mreplace:
+		replkey(k);
 		break;
 	case Mask:
 		askkey(k);
@@ -1416,8 +1612,8 @@ drawhints(int y, int doit)
 		if(mode == Mask && question == Qdirty && h->r == 'n')
 			what = "No, throw them away";
 		kw = stringwidth(font, h->key)+6;
-		w = kw + (what[0] ? 5+stringwidth(font, what)+12 : 3);
-		if(x+w-12 > back->r.max.x-Pad && x > x0){
+		w = kw + (what[0] ? 4+stringwidth(font, what)+8 : 3);
+		if(x+w-8 > back->r.max.x-Pad && x > x0){
 			x = x0;
 			y += lh+4;
 			rows++;
@@ -1426,7 +1622,7 @@ drawhints(int y, int doit)
 		if(doit){
 			draw(back, Rect(x, y-1, x+kw, y+lh+1), black, nil, ZP);
 			put(x+3, y, white, h->key);
-			put(x+kw+5, y, black, what);
+			put(x+kw+4, y, black, what);
 		}
 		x += w;
 	}
@@ -1437,7 +1633,8 @@ void
 layout(void)
 {
 	Rectangle r;
-	int h;
+	char b[16];
+	int h, w, n;
 
 	r = screen->r;
 	if(back == nil || !eqrect(back->r, r)){
@@ -1449,27 +1646,47 @@ layout(void)
 	}
 	lh = font->height;
 	h = drawhints(0, 0)*(lh+4)+4;
-	body = Rect(r.min.x+Pad, r.min.y+lh+8+3, r.max.x-Pad, r.max.y-h-lh-8);
+	gut = 0;
+	if(numbers){
+		snprint(b, sizeof b, "%d", lineno(nt));
+		gut = stringwidth(font, b)+12;
+		if(gut > Dx(r)/3)
+			gut = 0;
+	}
+	w = Dx(body);
+	n = nrow;
+	body = Rect(r.min.x+Pad+gut, r.min.y+lh+8+3, r.max.x-Pad, r.max.y-h-lh-8);
 	if(Dx(body) < 20)
 		body.max.x = body.min.x+20;
 	nrow = Dy(body)/lh;
 	if(nrow < 1)
 		nrow = 1;
+	/* the rows moved: keep the cursor in sight */
+	if(w != Dx(body) || n != nrow)
+		show(0);
 }
 
 void
 drawtext(void)
 {
-	int s, n, e, i, j, x, w, y, k, lo, hi, cx, sl;
+	int s, n, e, i, j, x, w, y, k, lo, hi, cx, sl, ln;
 	Rectangle r;
+	char b[16];
 
 	lo = p < a ? p : a;
 	hi = p < a ? a : p;
 	s = top;
+	ln = gut ? lineno(top) : 0;
 	y = body.min.y;
 	for(k = 0; k < nrow; k++, y += lh){
 		n = nextrow(s);
 		e = last(s, n) ? nt : n;
+		if(gut && (s == 0 || t[s-1] == '\n')){
+			snprint(b, sizeof b, "%d", ln);
+			put(body.min.x-10-stringwidth(font, b), y, grey, b);
+		}
+		if(n > s && t[n-1] == '\n')
+			ln++;
 		x = 0;
 		cx = -1;
 		for(i = s; i < e; i = j){
@@ -1518,7 +1735,7 @@ drawlist(void)
 	y = body.min.y;
 	for(i = ltop; i < nshown && y+lh <= body.max.y; i++, y += lh){
 		e = &ents[shown[i]];
-		r = Rect(body.min.x, y, body.max.x, y+lh);
+		r = Rect(body.min.x-gut, y, body.max.x, y+lh);
 		if(i == sel)
 			draw(back, r, hilite, nil, ZP);
 		if(e->dir == 2)
@@ -1527,7 +1744,7 @@ drawlist(void)
 			put(put(r.min.x+4, y, black, e->name), y, black, e->dir ? "/" : "");
 	}
 	if(nshown == 0 && mode == Mopen)
-		put(body.min.x+4, y, grey, "Nothing here has that in its name.");
+		put(body.min.x-gut+4, y, grey, "Nothing here has that in its name.");
 }
 
 void
@@ -1595,8 +1812,13 @@ redraw(void)
 	case Medit:
 		put(x, y, black, msg);
 		break;
+	case Mreplace:
+		put(x, y, red, wrapped ? "Replace this one? (back at the start of the file)" : "Replace this one?");
+		break;
 	default:
-		s = mode == Mfind ? "Find: " : mode == Mgoto ? "Line number: " : mode == Mopen ? "Name: " : "Save as: ";
+		if(mode == Mfrom && msg[0] == 0)
+			say("Capitals must match.");
+		s = mode == Mfrom ? "Replace: " : mode == Mwith ? "With: " : mode == Mfind ? "Find: " : mode == Mgoto ? "Line number: " : mode == Mopen ? "Name: " : "Save as: ";
 		x = put(x, y, black, s);
 		x = put(x, y, black, intext());
 		if(sel < 0 || mode != Msave)
@@ -1653,7 +1875,7 @@ mouse(Mouse *m)
 				key(&k);
 				return;
 			}
-		if(!ptinrect(m->xy, insetrect(body, -Pad)))
+		if(!ptinrect(m->xy, Rect(body.min.x-gut-Pad, body.min.y-Pad, body.max.x+Pad, body.max.y+Pad)))
 			return;
 		if(mode == Mopen || mode == Msave){
 			down = 2;
@@ -1779,6 +2001,8 @@ threadmain(int argc, char **argv)
 		s = smprint("%s/lib/edit", h);
 		if(access(s, AEXIST) < 0 && (fd = create(s, OREAD, DMDIR|0700)) >= 0)
 			close(fd);
+		snprint(numfile, sizeof numfile, "%s/numbers", s);
+		numbers = access(numfile, AEXIST) >= 0;
 		free(s);
 		free(h);
 	}
